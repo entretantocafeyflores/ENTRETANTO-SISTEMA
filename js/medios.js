@@ -3,12 +3,16 @@
 export const TZ = "America/Argentina/Buenos_Aires";
 export const sinTildes = (t) => String(t ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
-// ---- Medios de pago: Efectivo, Transferencia y Posnet (Posnet = débito + crédito + QR, también en tickets viejos) ----
+// ---- Formas de pago que se eligen al cobrar. El descuento del 10% se aplica SOLO con "Efectivo 10%". ----
+export const MEDIOS_PAGO = ["Efectivo", "Efectivo 10%", "Posnet", "Transferencia"];
+export const MEDIO_CON_DESCUENTO = "Efectivo 10%";
+
+// ---- Para caja y estadísticas: Efectivo (con o sin 10%), Transferencia y Posnet (Posnet = débito + crédito + QR, también en tickets viejos) ----
 export const ORDEN_MEDIOS = ["Efectivo", "Transferencia", "Posnet"];
 export const grupoMedio = (m) => {
   const t = sinTildes(m).trim();
   if (!t) return "Sin dato";
-  if (t === "efectivo") return "Efectivo";
+  if (t.startsWith("efectivo")) return "Efectivo";
   if (t === "transferencia") return "Transferencia";
   if (/posnet|postnet|debito|credito|qr/.test(t)) return "Posnet";
   return m;

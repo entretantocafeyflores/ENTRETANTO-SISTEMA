@@ -1,12 +1,13 @@
 import { db } from "./db.js";
 import { imprimirTicket } from "./impresion.js";
+import { MEDIOS_PAGO, MEDIO_CON_DESCUENTO } from "./medios.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const plata = (n) => "$ " + Number(n).toLocaleString("es-AR", { maximumFractionDigits: 2 });
-const MEDIOS = ["Efectivo", "Posnet", "Transferencia"];
+const MEDIOS = MEDIOS_PAGO;
 const DESC_EFECTIVO = 10; // % de descuento en efectivo: tiene que coincidir con el del script SQL (0.10)
-const descuentoDe = (total, medio) => (medio === "Efectivo" ? Math.round(total * DESC_EFECTIVO) / 100 : 0);
+const descuentoDe = (total, medio) => (medio === MEDIO_CON_DESCUENTO ? Math.round(total * DESC_EFECTIVO) / 100 : 0);
 
 // Un color suave para cada categoría (siempre el mismo según su lugar en la lista)
 const PALETA = ["#E3B7B0", "#B8C4A8", "#ADB8BC", "#D9B382", "#C6B7D3", "#E8C9A0", "#A9C5C0", "#D8A7A7"];
@@ -30,7 +31,7 @@ function actualizarCobro() {
   if (!mesa || !abiertas[mesa.id]) return;
   const total = abiertas[mesa.id].total, d = descuentoDe(total, $("#medio").value);
   $("#descInfo").hidden = !d;
-  $("#descInfo").textContent = d ? `Efectivo: ${DESC_EFECTIVO}% de descuento (− ${plata(d)}). Total a cobrar: ${plata(total - d)}` : "";
+  $("#descInfo").textContent = d ? `Efectivo ${DESC_EFECTIVO}%: descuento (− ${plata(d)}). Total a cobrar: ${plata(total - d)}` : "";
   $("#partesInfo").textContent = partesTxt(total - d, Number($("#partes").value) || 1);
 }
 
@@ -209,7 +210,7 @@ function verTicket(c, partes) {
     </div>
     <div id="pagoBox" class="cierre no-print" hidden>
       <label>Nueva forma de pago <select id="pagoNuevo">${MEDIOS.map((m) => `<option${m === c.medio_pago ? " selected" : ""}>${m}</option>`).join("")}</select></label>
-      <p class="nota" style="margin-top:0">Si pasa a efectivo se aplica el ${DESC_EFECTIVO}% de descuento; si sale de efectivo, se quita. Queda anotado quién hizo el cambio. Solo se puede hasta que se cierre la caja del turno.</p>
+      <p class="nota" style="margin-top:0">Si pasa a «Efectivo ${DESC_EFECTIVO}%» se aplica el descuento; si sale de ahí, se quita. Queda anotado quién hizo el cambio. Solo se puede hasta que se cierre la caja del turno.</p>
       <div class="fila"><button class="principal" id="pagoOk">Guardar cambio</button><button class="link" id="pagoNo">Cancelar</button></div>
     </div>`;
   ultimoTicket = { c, partes };

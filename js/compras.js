@@ -480,7 +480,14 @@ async function leerFactura() {
       });
     } catch { throw new Error("No se pudo conectar con el lector de facturas. Revisá tu conexión."); }
     const res = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(res.error || "No se pudo leer la factura. Probá de nuevo o cargala a mano.");
+    if (!r.ok) {
+      const porCodigo = {
+        404: "El lector de facturas no está publicado todavía: falta subir la carpeta «api» y el archivo vercel.json a GitHub (y esperar a que Vercel termine de publicar).",
+        413: "La foto pesa demasiado. Sacala de nuevo con menos zoom.",
+        504: "El lector tardó demasiado. Probá de nuevo con una foto más chica.",
+      };
+      throw new Error(res.error || porCodigo[r.status] || `No se pudo leer la factura (código ${r.status}). Probá de nuevo o cargala a mano.`);
+    }
     armarBorrador(res, blob, tipo);
     marcar("");
     dibujarBorrador();

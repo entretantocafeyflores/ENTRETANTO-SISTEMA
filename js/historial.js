@@ -1,5 +1,6 @@
 import { db } from "./db.js";
 import { imprimirTicket } from "./impresion.js";
+import { MEDIOS_PAGO } from "./medios.js";
 import { periodo, sumarDias } from "./estadisticas.js";
 
 const $ = (s) => document.querySelector(s);
@@ -81,7 +82,7 @@ function verTicket(id) {
     </div>
     <div id="histPagoBox" class="cierre no-print" hidden>
       <label>Nueva forma de pago <select id="histPagoNuevo">${MEDIOS.map((m) => `<option${m === f.medio_pago ? " selected" : ""}>${m}</option>`).join("")}</select></label>
-      <p class="nota" style="margin-top:0">Si pasa a efectivo se aplica el 10% de descuento; si sale de efectivo, se quita. Queda anotado quién hizo el cambio.</p>
+      <p class="nota" style="margin-top:0">Si pasa a «Efectivo 10%» se aplica el descuento; si sale de ahí, se quita. Queda anotado quién hizo el cambio.</p>
       <div class="fila"><button class="principal" id="histPagoOk" data-id="${f.id}">Guardar cambio</button><button class="link" id="histPagoNo">Cancelar</button></div>
     </div>
     <div id="histAnularBox" class="cierre no-print" hidden>
@@ -95,7 +96,7 @@ function verTicket(id) {
   $("#histDetalle").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-const MEDIOS = ["Efectivo", "Posnet", "Transferencia"];
+const MEDIOS = MEDIOS_PAGO;
 
 async function cambiarPago(id) {
   const nuevo = $("#histPagoNuevo").value;

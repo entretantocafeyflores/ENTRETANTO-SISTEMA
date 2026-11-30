@@ -1,6 +1,6 @@
 import { db } from "./db.js";
 import { confirmar, elegir } from "./dialogo.js";
-import { TURNOS, ORDEN_MEDIOS, grupoMedio, ventanaTurno, turnoActual, diaDeTurno, hoyAR } from "./medios.js";
+import { TURNOS, ORDEN_MEDIOS, MEDIOS_PAGO, grupoMedio, ventanaTurno, turnoActual, diaDeTurno, hoyAR } from "./medios.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -20,6 +20,7 @@ const rangoTurno = (id) => { const t = TURNOS.find((x) => x.id === id); return `
 
 let iniciado = false, sec = "cerrar", yo = { nombre: "", rol: "", turno: "" };
 const esAdmin = () => yo.rol === "admin";
+let retiros = [], retirosDisp = true;   // salidas de plata anotadas en el turno (y si ya existe la tabla)
 let datos = null;     // lo calculado para el turno que se está mirando
 let cierre = null;    // el cierre ya guardado de ese turno (si existe)
 let ultimoDeja = 0;   // lo que quedó en caja en el último cierre
@@ -65,12 +66,15 @@ async function cargarTurno() {
   if (!fecha) { $("#cjCont").innerHTML = '<p class="vacio">Elegí la fecha del turno.</p>'; return; }
   $("#cjCont").innerHTML = '<p class="vacio">Calculando…</p>';
   const [desde, hasta] = ventanaTurno(fecha, turno);
-  const [t, m, c, u] = await Promise.all([
+  const [t, m, c, u, rt] = await Promise.all([
     leerTickets(desde, hasta),
     db.from("mesas").select("id, nombre"),
     db.from("cierres_caja").select("*").eq("fecha", fecha).eq("turno", turno).maybeSingle(),
     db.rpc("fondo_sugerido"),
+    db.from("retiros_caja").select("*").eq("fecha", fecha).eq("turno", turno).order("creado_at"),
   ]);
+  retirosDisp = !rt.error;      // si todavía no se corrió el script de salidas, se usa el casillero de siempre
+  retiros = rt.data || [];
   const err = t.error || c.error;
   if (err) { $("#cjCont").innerHTML = ""; return errorFalta(err); }
   const mesas = Object.fromEntries((m.data || []).map((x) => [x.id, x.nombre]));
@@ -112,17 +116,67 @@ function ventasHtml() {
     <details class="cj-detalle"><summary>Ver las mesas del turno</summary><div class="lista-est co-lista">${ticketsHtml()}</div></details>`;
 }
 
+// ====== SALIDAS DE PLATA DE LA CAJA (se anotan durante el turno) ======
+const CONCEPTOS = ["Pago a proveedor", "Cambio / vuelto", "Compra de insumos", "Retiro de dinero", "Adelanto / sueldo", "Otro"];
+const sumaRetiros = () => redondo(retiros.reduce((s, x) => s + Number(x.monto || 0), 0));
+
+function retirosItems(editable) {
+  return retiros.map((x) => `<div class="item"><div>${esc(x.concepto)}<small>${hora(x.creado_at)} · ${esc(x.registrado_por || "")}</small></div>
+    <div class="num"><span>${plata(x.monto)}</span>${editable ? `<button class="link" data-cj-ret-del="${x.id}">Borrar</button>` : ""}</div></div>`).join("");
+}
+
+function retirosBoxHtml() {
+  return `<div class="lista-est co-lista">${retiros.length ? retirosItems(true) : '<p class="vacio">Todavía no salió plata de la caja en este turno.</p>'}
+      <div class="item destacado"><div>Total que salió de la caja</div><div class="num"><span>${plata(sumaRetiros())}</span></div></div></div>
+    <div class="grilla2 cj-alta">
+      <label>Monto <input id="cjRetMonto" inputmode="decimal" placeholder="Ej: 5000"></label>
+      <label>¿Para qué fue? <input id="cjRetConcepto" list="cjConceptos" maxlength="80" placeholder="Ej: Pago a proveedor" autocomplete="off"></label>
+    </div>
+    <datalist id="cjConceptos">${CONCEPTOS.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
+    <p id="cjRetError" class="error" role="alert"></p>
+    <div class="fila"><button id="cjRetAgregar">Anotar salida de plata</button></div>`;
+}
+
+async function recargarRetiros() {
+  const r = await db.from("retiros_caja").select("*").eq("fecha", datos.fecha).eq("turno", datos.turno).order("creado_at");
+  retiros = r.data || [];
+  const box = $("#cjRetirosBox");
+  if (box) { box.innerHTML = retirosBoxHtml(); pintarDif(); }
+}
+
+async function agregarRetiro() {
+  const err = $("#cjRetError"), m = monto($("#cjRetMonto").value), concepto = $("#cjRetConcepto").value.trim();
+  err.textContent = "";
+  if (!(m > 0)) return (err.textContent = "Poné cuánta plata salió.");
+  if (!concepto) return (err.textContent = "Poné para qué fue (por ejemplo: pago a proveedor).");
+  const { error } = await db.from("retiros_caja").insert({ fecha: datos.fecha, turno: datos.turno, monto: m, concepto, registrado_por: yo.nombre || "" });
+  if (error) return (err.textContent = /row-level security|policy/i.test(error.message) ? "No se puede anotar: el turno ya está cerrado o no es el tuyo." : "No se pudo anotar: " + error.message);
+  aviso("Salida anotada");
+  await recargarRetiros();
+  const campo = $("#cjRetMonto"); if (campo) campo.focus();
+}
+
+async function borrarRetiro(id) {
+  const x = retiros.find((r) => String(r.id) === String(id));
+  if (!x) return;
+  const ok = await confirmar("¿Borrar esta salida?", { detalle: `${x.concepto} · ${plata(x.monto)}`, aceptar: "Borrar", peligro: true });
+  if (!ok) return;
+  const { error } = await db.from("retiros_caja").delete().eq("id", id);
+  if (error) return aviso("No se pudo borrar: " + error.message);
+  await recargarRetiros();
+}
+
 // Corregir la forma de pago de una mesa del turno (mientras la caja del turno no esté cerrada)
 async function cambiarPago(id) {
   const x = datos.tickets.find((t) => String(t.id) === String(id));
   if (!x) return;
-  const actual = grupoMedio(x.medio_pago);
+  const actual = MEDIOS_PAGO.includes(x.medio_pago) ? x.medio_pago : grupoMedio(x.medio_pago);
   const nuevo = await elegir("¿Con qué pagaron realmente?", {
-    opciones: ORDEN_MEDIOS, valor: ORDEN_MEDIOS.includes(actual) ? actual : ORDEN_MEDIOS[0],
-    detalle: `Ticket ${String(x.numero_ticket ?? "").padStart(4, "0")} · ${plata(x.total)}. Si pasa a efectivo se aplica el 10% de descuento; si sale de efectivo, se quita. Queda anotado quién hizo el cambio.`,
+    opciones: MEDIOS_PAGO, valor: MEDIOS_PAGO.includes(actual) ? actual : MEDIOS_PAGO[0],
+    detalle: `Ticket ${String(x.numero_ticket ?? "").padStart(4, "0")} · ${plata(x.total)}. Si pasa a «Efectivo 10%» se aplica el descuento; si sale de ahí, se quita. Queda anotado quién hizo el cambio.`,
     aceptar: "Guardar cambio",
   });
-  if (nuevo === null || nuevo === actual) return;
+  if (nuevo === null || nuevo === x.medio_pago) return;
   const { error } = await db.rpc("cambiar_medio_pago", { p_id: x.id, p_medio: nuevo });
   if (error) return aviso(error.code === "PGRST202" ? "Falta ejecutar el script de cambio de pago en Supabase." : error.message, 6000);
   aviso("Forma de pago cambiada a " + nuevo);
@@ -137,10 +191,13 @@ function pintarTurno() {
   const fondo = ultimoDeja ? String(ultimoDeja).replace(".", ",") : "";
   $("#cjCont").innerHTML = `${cab}
     ${ventasHtml()}
+    ${retirosDisp ? `<h3 class="sub">Plata que salió de la caja</h3>
+      <p class="nota" style="margin-top:0">Cada vez que alguien saque plata de la caja, que lo anote acá en el momento. El cierre suma todo solo.</p>
+      <div id="cjRetirosBox">${retirosBoxHtml()}</div>` : ""}
     <h3 class="sub">Contá la plata</h3>
     <div class="grilla2">
       <label>Efectivo con el que empezó la caja <input id="cjFondo" inputmode="decimal" value="${esc(fondo)}" placeholder="Ej: 20000"></label>
-      <label>Plata que salió de la caja en el turno <input id="cjRetiros" inputmode="decimal" placeholder="Pagos, retiros, vuelto… (0 si ninguno)"></label>
+      ${retirosDisp ? "" : '<label>Plata que salió de la caja en el turno <input id="cjRetiros" inputmode="decimal" placeholder="Pagos, retiros, vuelto… (0 si ninguno)"></label>'}
     </div>
     <div class="cj-bloque">
       <p class="cj-esperado">Debería haber en efectivo: <b id="cjEsperadoEf"></b></p>
@@ -173,7 +230,7 @@ function leerForm() {
   const v = (id) => monto(($(id) || {}).value);
   const lleno = (id) => String((($(id) || {}).value) ?? "").trim() !== "";
   return {
-    fondo: v("#cjFondo"), retiros: v("#cjRetiros"),
+    fondo: v("#cjFondo"), retiros: retirosDisp ? sumaRetiros() : v("#cjRetiros"),
     contEf: v("#cjContEf"), contPos: v("#cjContPos"), contTr: v("#cjContTr"),
     llenos: { ef: lleno("#cjContEf"), pos: lleno("#cjContPos"), tr: lleno("#cjContTr") },
   };
@@ -208,6 +265,7 @@ function pintarCerrado(cab) {
     </div>
     <p class="t-centro">Fondo inicial ${plata(c.fondo_inicial)} · Salió de la caja ${plata(c.retiros)} · Quedó en la caja ${plata(c.deja_en_caja)} · ${c.tickets} mesas${c.anulados ? ` (${c.anulados} anuladas)` : ""}</p>
     ${c.notas ? `<p class="t-centro">Nota: ${esc(c.notas)}</p>` : ""}
+    ${retirosDisp && retiros.length ? `<h3 class="sub">Plata que salió de la caja</h3><div class="lista-est co-lista">${retirosItems(false)}</div>` : ""}
     ${ventasHtml()}
     ${esAdmin() ? `<div class="fila"><button class="link" id="cjReabrir">Borrar este cierre para volver a hacerlo</button></div>` : ""}`;
 }
@@ -342,6 +400,8 @@ function enganchar() {
     if ((el = t.closest("[data-cj-btn]"))) return irA(el.dataset.cjBtn);
     if (t.closest("#cjCerrar")) return cerrarTurno();
     if (t.closest("#cjReabrir")) return reabrir();
+    if (t.closest("#cjRetAgregar")) return agregarRetiro();
+    if ((el = t.closest("[data-cj-ret-del]"))) return borrarRetiro(el.dataset.cjRetDel);
     if ((el = t.closest("[data-cj-pago]"))) return cambiarPago(el.dataset.cjPago);
     if ((el = t.closest("[data-cj-abrir]"))) {
       const [f, tn] = el.dataset.cjAbrir.split("|");
@@ -350,6 +410,7 @@ function enganchar() {
     }
   });
   raiz.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.closest("#cjRetMonto, #cjRetConcepto")) { e.preventDefault(); return agregarRetiro(); }
     const el = e.target.closest("[data-cj-abrir]");
     if (el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); el.click(); }
   });
