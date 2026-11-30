@@ -92,17 +92,25 @@ module.exports = async (req, res) => {
     ? { type: "document", source: { type: "base64", media_type: tipo, data: archivo } }
     : { type: "image", source: { type: "base64", media_type: tipo, data: archivo } };
 
+  // Si el nombre del modelo no existiera para esta cuenta, prueba con el siguiente de la lista.
+  const modelos = [...new Set([MODELO, "claude-sonnet-4-6"])];
   let r;
   try {
-    r = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": clave, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({
-        model: MODELO,
-        max_tokens: 4096,
-        messages: [{ role: "user", content: [bloque, { type: "text", text: armarPedido(nombres, hoy) }] }],
-      }),
-    });
+    for (const modelo of modelos) {
+      r = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": clave, "anthropic-version": "2023-06-01" },
+        body: JSON.stringify({
+          model: modelo,
+          max_tokens: 4096,
+          messages: [{ role: "user", content: [bloque, { type: "text", text: armarPedido(nombres, hoy) }] }],
+        }),
+      });
+      if (r.ok || (r.status !== 404 && r.status !== 400)) break;
+      const detalle = await r.clone().text().catch(() => "");
+      if (!/model/i.test(detalle)) break;   // el problema no es el modelo
+      console.error("Modelo no disponible:", modelo, detalle.slice(0, 200));
+    }
   } catch {
     return responder(res, 502, { error: "No se pudo conectar con el lector de facturas. Probá de nuevo." });
   }
