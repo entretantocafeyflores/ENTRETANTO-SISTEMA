@@ -486,3 +486,4 @@ textarea:focus { border-color: var(--dorado); box-shadow: 0 0 0 3px rgba(217, 17
 .cj-detalle { margin-top: 12px; }
 .cj-detalle summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
 @media print { [data-vista="caja"] { display: none !important; } }
+.cj-alta { margin-top: 12px; }
