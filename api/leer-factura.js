@@ -1,10 +1,10 @@
-// Lee una factura (foto o PDF) con Claude y devuelve los renglones con precios.
-// Corre en Vercel (servidor): la clave de Anthropic NUNCA llega al navegador.
-// Necesita la variable de entorno ANTHROPIC_API_KEY (Vercel > Settings > Environment Variables).
+// Lee una factura (foto o PDF) con Google Gemini y devuelve los renglones con precios.
+// Corre en Vercel (servidor): la clave de Google NUNCA llega al navegador.
+// Necesita la variable de entorno GEMINI_API_KEY (Vercel > Settings > Environment Variables).
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "https://kpvfrbnxleafyeavtbud.supabase.co";
 const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || "sb_publishable_kWUN5Df8AGsV2LbXq2-Ndw_XK0Hy_9n";
-const MODELO = process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5";
+const MODELO = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 const TIPOS_OK = ["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"];
 
 const responder = (res, codigo, cuerpo) => res.status(codigo).json(cuerpo);
@@ -79,8 +79,8 @@ module.exports = async (req, res) => {
     return responder(res, 502, { error: "No se pudo verificar tu usuario. Probá de nuevo." });
   }
 
-  const clave = process.env.ANTHROPIC_API_KEY;
-  if (!clave) return responder(res, 500, { error: "Falta configurar la clave de Anthropic en Vercel (ANTHROPIC_API_KEY)." });
+  const clave = process.env.GEMINI_API_KEY;
+  if (!clave) return responder(res, 500, { error: "Falta configurar la clave de Google en Vercel (GEMINI_API_KEY)." });
 
   const { archivo, tipo, insumos } = req.body || {};
   if (!archivo || !TIPOS_OK.includes(tipo)) return responder(res, 400, { error: "El archivo no es una imagen ni un PDF válido." });
@@ -88,28 +88,23 @@ module.exports = async (req, res) => {
 
   const nombres = (Array.isArray(insumos) ? insumos : []).map((n) => String(n).slice(0, 80)).slice(0, 500);
   const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });
-  const bloque = tipo === "application/pdf"
-    ? { type: "document", source: { type: "base64", media_type: tipo, data: archivo } }
-    : { type: "image", source: { type: "base64", media_type: tipo, data: archivo } };
+  const cuerpo = JSON.stringify({
+    contents: [{ role: "user", parts: [{ inline_data: { mime_type: tipo, data: archivo } }, { text: armarPedido(nombres, hoy) }] }],
+    generationConfig: { responseMimeType: "application/json", maxOutputTokens: 8192 },
+  });
 
   // Si el nombre del modelo no existiera para esta cuenta, prueba con el siguiente de la lista.
-  const modelos = [...new Set([MODELO, "claude-sonnet-4-6"])];
+  const modelos = [...new Set([MODELO, "gemini-3.6-flash", "gemini-2.5-flash"])];
   let r;
   try {
     for (const modelo of modelos) {
-      r = await fetch("https://api.anthropic.com/v1/messages", {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-api-key": clave, "anthropic-version": "2023-06-01" },
-        body: JSON.stringify({
-          model: modelo,
-          max_tokens: 4096,
-          messages: [{ role: "user", content: [bloque, { type: "text", text: armarPedido(nombres, hoy) }] }],
-        }),
+        headers: { "content-type": "application/json", "x-goog-api-key": clave },
+        body: cuerpo,
       });
-      if (r.ok || (r.status !== 404 && r.status !== 400)) break;
-      const detalle = await r.clone().text().catch(() => "");
-      if (!/model/i.test(detalle)) break;   // el problema no es el modelo
-      console.error("Modelo no disponible:", modelo, detalle.slice(0, 200));
+      if (r.ok || r.status !== 404) break;   // 404 = ese modelo no existe para esta cuenta: probar el siguiente
+      console.error("Modelo no disponible:", modelo, (await r.clone().text().catch(() => "")).slice(0, 200));
     }
   } catch {
     return responder(res, 502, { error: "No se pudo conectar con el lector de facturas. Probá de nuevo." });
@@ -117,16 +112,16 @@ module.exports = async (req, res) => {
 
   if (!r.ok) {
     const detalle = await r.text().catch(() => "");
-    console.error("Anthropic", r.status, detalle.slice(0, 500));
-    if (r.status === 401) return responder(res, 502, { error: "La clave de Anthropic no es válida. Revisala en Vercel." });
-    if (r.status === 400 && /credit/i.test(detalle)) return responder(res, 502, { error: "La cuenta de Anthropic no tiene crédito. Cargá saldo en console.anthropic.com." });
-    if (r.status === 429) return responder(res, 502, { error: "Hay demasiados pedidos juntos. Esperá un minuto y probá de nuevo." });
+    console.error("Gemini", r.status, detalle.slice(0, 500));
+    if (r.status === 403 || (r.status === 400 && /api key/i.test(detalle))) return responder(res, 502, { error: "La clave de Google no es válida. Revisala en Vercel (GEMINI_API_KEY)." });
+    if (r.status === 429) return responder(res, 502, { error: "Se alcanzó el límite de uso de Google. Esperá un minuto y probá de nuevo." });
     return responder(res, 502, { error: "El lector de facturas falló. Probá de nuevo o cargá la factura a mano." });
   }
 
   try {
     const data = await r.json();
-    const texto = (data.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+    const partes = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+    const texto = partes.filter((p) => typeof p.text === "string" && !p.thought).map((p) => p.text).join("\n");
     return responder(res, 200, sacarJson(texto));
   } catch {
     return responder(res, 502, { error: "No pude interpretar la factura. Probá con otra foto más clara o cargala a mano." });
