@@ -1,6 +1,6 @@
 import { db } from "./db.js";
 import { imprimirNormal } from "./impresion.js";
-import { grupoMedio, ORDEN_MEDIOS, TURNOS as TURNOS_CAFE, turnoDe, diaDeTurno, INICIO_DIA } from "./medios.js";
+import { grupoMedio, ORDEN_MEDIOS as ORDEN_CAJA, TURNOS as TURNOS_CAFE, turnoDe, diaDeTurno, INICIO_DIA } from "./medios.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -11,6 +11,13 @@ const sinTildes = (t) => String(t).normalize("NFD").replace(/[\u0300-\u036f]/g, 
 const TZ = "America/Argentina/Buenos_Aires";
 const TURNOS = TURNOS_CAFE.map((t) => t.nombre);   // Mañana, Tarde, Noche (horarios en js/medios.js)
 let filas = [], agg = null, iniciado = false;
+
+// En estadísticas el efectivo con descuento se muestra aparte (en Caja sigue junto: es la misma plata física).
+const ORDEN_MEDIOS = ["Efectivo", "Efectivo 10%", ...ORDEN_CAJA.filter((n) => n !== "Efectivo")];
+const medioEst = (f) => {
+  const g = grupoMedio(f.medio_pago);
+  return g === "Efectivo" && (f.medio_pago === "Efectivo 10%" || Number(f.descuento) > 0) ? "Efectivo 10%" : g;   // tickets viejos: "Efectivo" con descuento cuentan como 10%
+};
 
 const mediosOrdenados = (medios) => [
   ...ORDEN_MEDIOS.map((n) => [n, medios[n] || { mesas: 0, ventas: 0 }]),
@@ -38,7 +45,7 @@ async function cargar() {
   filas = [];
   for (let pag = 0; ; pag++) {
     const { data, error } = await db.from("comandas")
-      .select("id, abierta_at, cerrada_at, total, comensales, medio_pago, comanda_items(nombre, cantidad, precio_unitario)")
+      .select("id, abierta_at, cerrada_at, total, descuento, comensales, medio_pago, comanda_items(nombre, cantidad, precio_unitario)")
       .eq("estado", "cerrada").is("anulada_at", null)
       .gte("cerrada_at", `${desde}T${INICIO_DIA}:00-03:00`).lt("cerrada_at", `${sumarDias(hasta, 1)}T${INICIO_DIA}:00-03:00`)
       .order("cerrada_at").range(pag * 1000, pag * 1000 + 999);
@@ -73,13 +80,13 @@ function dibujar() {
   filas.forEach((f) => {
     const t = turnos[turnoDe(f.cerrada_at)];
     t.mesas++; t.com += f.comensales || 0; t.ventas += Number(f.total || 0);
-    const gm = grupoMedio(f.medio_pago);
+    const gm = medioEst(f);
     t.medios[gm] = (t.medios[gm] || 0) + Number(f.total || 0);
     const d = (dias[diaDeTurno(f.cerrada_at)] ||= { com: 0, ventas: 0, t: {} });
     const tn = turnoDe(f.cerrada_at);
     d.com += f.comensales || 0; d.ventas += Number(f.total || 0); d.t[tn] = (d.t[tn] || 0) + (f.comensales || 0);
-    const m = (medios[grupoMedio(f.medio_pago)] ||= { mesas: 0, ventas: 0 });
-    m.mesas++; m.ventas += Number(f.total || 0);
+    const m = (medios[gm] ||= { mesas: 0, ventas: 0, desc: 0 });
+    m.mesas++; m.ventas += Number(f.total || 0); m.desc += Number(f.descuento || 0);
     (f.comanda_items || []).forEach((i) => {
       const p = (prods[i.nombre] ||= { cant: 0, ventas: 0 });
       p.cant += Number(i.cantidad); p.ventas += Number(i.cantidad) * Number(i.precio_unitario);
@@ -96,7 +103,7 @@ function dibujar() {
     fila(fechaLinda(d), TURNOS.filter((t) => dias[d].t[t]).map((t) => `${t} ${dias[d].t[t]}`).join(" · ") || "Sin comensales cargados", num(dias[d].com))), sin);
 
   lista("#estMedios", filas.length ? [
-    ...mediosOrdenados(medios).map(([n, m]) => fila(n, `${m.mesas} ${m.mesas === 1 ? "mesa" : "mesas"}`, plata(m.ventas))),
+    ...mediosOrdenados(medios).map(([n, m]) => fila(n, `${m.mesas} ${m.mesas === 1 ? "mesa" : "mesas"}${m.desc ? " · descuento dado " + plata(m.desc) : ""}`, plata(m.ventas))),
     fila("Total caja", `${filas.length} ${filas.length === 1 ? "mesa" : "mesas"} · lo cobrado en el período`, plata(ventas)),
   ] : [], sin);
 
@@ -133,7 +140,7 @@ function excel() {
     ["Ticket promedio", agg.ventas / agg.n], ["Gasto por comensal", agg.comen ? agg.ventas / agg.comen : ""],
   ], [22, 30]);
   hoja("Turnos", [["Turno", "Mesas", "Comensales", "Ventas", ...ORDEN_MEDIOS],
-    ...TURNOS.map((t) => [t, agg.turnos[t].mesas, agg.turnos[t].com, agg.turnos[t].ventas, ...ORDEN_MEDIOS.map((n) => agg.turnos[t].medios[n] || 0)])], [14, 10, 12, 14, 14, 14, 14]);
+    ...TURNOS.map((t) => [t, agg.turnos[t].mesas, agg.turnos[t].com, agg.turnos[t].ventas, ...ORDEN_MEDIOS.map((n) => agg.turnos[t].medios[n] || 0)])], [14, 10, 12, 14, 14, 14, 14, 14]);
   hoja("Días", [["Fecha", ...TURNOS, "Comensales", "Ventas"],
     ...Object.keys(agg.dias).sort().map((d) => [fechaLinda(d), ...TURNOS.map((t) => agg.dias[d].t[t] || 0), agg.dias[d].com, agg.dias[d].ventas])],
     [18, 12, 12, 12, 12, 12, 14]);
