@@ -118,10 +118,16 @@ function ventasHtml() {
 
 // ====== SALIDAS DE PLATA DE LA CAJA (se anotan durante el turno) ======
 const CONCEPTOS = ["Pago a proveedor", "Cambio / vuelto", "Compra de insumos", "Retiro de dinero", "Adelanto / sueldo", "Otro"];
+const TIPOS_RETIRO = {
+  variable: "Gasto variable (mercadería, insumos, limpieza…)",
+  fijo: "Gasto fijo (alquiler, sueldo, servicios…)",
+  cambio: "Cambio / vuelto",
+  retiro: "Retiro de dinero, o pago que ya cargaste en Compras",
+};
 const sumaRetiros = () => redondo(retiros.reduce((s, x) => s + Number(x.monto || 0), 0));
 
 function retirosItems(editable) {
-  return retiros.map((x) => `<div class="item"><div>${esc(x.concepto)}<small>${hora(x.creado_at)} · ${esc(x.registrado_por || "")}</small></div>
+  return retiros.map((x) => `<div class="item"><div>${esc(x.concepto)}<small>${hora(x.creado_at)} · ${esc(x.registrado_por || "")}${x.tipo ? " · " + esc((TIPOS_RETIRO[x.tipo] || "").split(" (")[0]) : ""}</small></div>
     <div class="num"><span>${plata(x.monto)}</span>${editable ? `<button class="link" data-cj-ret-del="${x.id}">Borrar</button>` : ""}</div></div>`).join("");
 }
 
@@ -131,7 +137,10 @@ function retirosBoxHtml() {
     <div class="grilla2 cj-alta">
       <label>Monto <input id="cjRetMonto" inputmode="decimal" placeholder="Ej: 5000"></label>
       <label>¿Para qué fue? <input id="cjRetConcepto" list="cjConceptos" maxlength="80" placeholder="Ej: Pago a proveedor" autocomplete="off"></label>
+      <label class="ancho">¿Qué tipo de salida es?
+        <select id="cjRetTipo"><option value="">Elegí una opción</option>${Object.entries(TIPOS_RETIRO).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("")}</select></label>
     </div>
+    <p class="nota" style="margin-top:0">Los gastos pasan solos a Gastos. Cambio, vuelto y retiros no cuentan como gasto.</p>
     <datalist id="cjConceptos">${CONCEPTOS.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
     <p id="cjRetError" class="error" role="alert"></p>
     <div class="fila"><button id="cjRetAgregar">Anotar salida de plata</button></div>`;
@@ -149,7 +158,13 @@ async function agregarRetiro() {
   err.textContent = "";
   if (!(m > 0)) return (err.textContent = "Poné cuánta plata salió.");
   if (!concepto) return (err.textContent = "Poné para qué fue (por ejemplo: pago a proveedor).");
-  const { error } = await db.from("retiros_caja").insert({ fecha: datos.fecha, turno: datos.turno, monto: m, concepto, registrado_por: yo.nombre || "" });
+  const tipo = $("#cjRetTipo").value;
+  if (!tipo) return (err.textContent = "Elegí qué tipo de salida es: gasto, cambio o retiro.");
+  const fila = { fecha: datos.fecha, turno: datos.turno, monto: m, concepto, registrado_por: yo.nombre || "", tipo };
+  let { error } = await db.from("retiros_caja").insert(fila);
+  if (error && /\btipo\b/.test(error.message) && /column|schema cache/i.test(error.message)) {   // todavía no se corrió el script de tipos
+    delete fila.tipo; ({ error } = await db.from("retiros_caja").insert(fila));
+  }
   if (error) return (err.textContent = /row-level security|policy/i.test(error.message) ? "No se puede anotar: el turno ya está cerrado o no es el tuyo." : "No se pudo anotar: " + error.message);
   aviso("Salida anotada");
   await recargarRetiros();

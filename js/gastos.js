@@ -286,15 +286,105 @@ async function borrarSalida(id) {
   aviso("Salida borrada"); await recargar("salidas");
 }
 
+// ====== RESUMEN DEL MES: entradas, salidas, resultado y promedios ======
+const mesesAtras = (ym, n) => { let [y, m] = ym.split("-").map(Number); m -= n; while (m < 1) { m += 12; y--; } return `${y}-${String(m).padStart(2, "0")}`; };
+const diffMeses = (a, b) => { const [ya, ma] = a.split("-").map(Number), [yb, mb] = b.split("-").map(Number); return (yb - ya) * 12 + (mb - ma); };
+
+async function dibujarResumen() {
+  const mes = $("#rMes").value || mesActual();
+  const desdeMes = mesesAtras(mes, 5);                       // se miran hasta 5 meses anteriores para los promedios mensuales
+  const meses = Math.min(36, Math.max(7, diffMeses(desdeMes, mesActual()) + 1));
+  const [v, s, e] = await Promise.all([
+    db.rpc("resumen_ventas_mensual", { p_meses: meses }),
+    db.from("salidas").select("fecha, monto, tipo").gte("fecha", `${desdeMes}-01`).lt("fecha", `${mesSiguiente(mes)}-01`),
+    db.from("entradas_extra").select("*").gte("fecha", `${desdeMes}-01`).lt("fecha", `${mesSiguiente(mes)}-01`).order("fecha", { ascending: false }).order("id", { ascending: false }),
+  ]);
+  const err = v.error || s.error || e.error;
+  if (err) {
+    $("#gError").textContent = faltaTabla(err) ? "Falta ejecutar el script sql/15-resumen-y-retiros-a-gastos.sql en Supabase." : "No se pudo armar el resumen: " + err.message;
+    return;
+  }
+  $("#gError").textContent = "";
+  const ventasMes = Object.fromEntries((v.data || []).map((r) => [String(r.mes).slice(0, 7), r]));
+  const sumaMes = (rows, m, f = () => true) => rows.filter((x) => String(x.fecha).slice(0, 7) === m && f(x)).reduce((t, x) => t + Number(x.monto), 0);
+  const calc = (m) => {
+    const vm = ventasMes[m] || { ventas: 0, tickets: 0, dias: 0, efectivo: 0, posnet: 0, transferencia: 0 };
+    const otras = sumaMes(e.data, m), fijas = sumaMes(s.data, m, (x) => x.tipo === "fijo"), variables = sumaMes(s.data, m, (x) => x.tipo === "variable");
+    const entradas = Number(vm.ventas) + otras, salidasT = fijas + variables;
+    return { vm, otras, fijas, variables, entradas, salidasT, resultado: entradas - salidasT };
+  };
+  const a = calc(mes);
+
+  $("#rEntradas").innerHTML = [
+    fila("Ventas en mesas", `${num(a.vm.tickets)} mesas · ${num(a.vm.dias)} días con ventas`, plata(a.vm.ventas)),
+    fila("   Efectivo", "con o sin 10%", plata(a.vm.efectivo)),
+    fila("   Posnet", "", plata(a.vm.posnet)),
+    fila("   Transferencia", "", plata(a.vm.transferencia)),
+    fila("Otras entradas", "señas de eventos, aportes…", plata(a.otras)),
+    fila("Total entradas", nombreMes(mes), plata(a.entradas), "destacado"),
+  ].join("");
+  $("#rSalidas").innerHTML = [
+    fila("Gastos fijos", "sueldos, alquiler, luz, cuotas…", plata(a.fijas)),
+    fila("Gastos variables", "mercadería y otros del día a día", plata(a.variables)),
+    fila("Total salidas", nombreMes(mes), plata(a.salidasT), "destacado"),
+  ].join("");
+  $("#rResultado").innerHTML = fila(a.resultado >= 0 ? "Te queda en el mes" : "Estás perdiendo en el mes", a.resultado >= 0 ? "entradas menos salidas" : "salió más de lo que entró", plata(a.resultado), "destacado");
+
+  // Promedios. Si es el mes en curso, los días corridos llegan hasta hoy.
+  const enCurso = mes === mesActual();
+  const diasCorridos = enCurso ? Number(hoyStr().slice(8, 10)) : diasDelMes(mes);
+  const previos = [1, 2, 3, 4, 5].map((n) => mesesAtras(mes, n)).filter((m) => (ventasMes[m] && Number(ventasMes[m].tickets) > 0) || sumaMes(s.data, m) > 0);
+  const filasProm = [
+    fila("Ventas por día trabajado", `${num(a.vm.dias)} días con ventas`, a.vm.dias ? plata(Number(a.vm.ventas) / a.vm.dias) : "–"),
+    fila("Ticket promedio por mesa", `${num(a.vm.tickets)} mesas`, a.vm.tickets ? plata(Number(a.vm.ventas) / a.vm.tickets) : "–"),
+    fila("Gasto por día", `promedio sobre ${diasCorridos} días del mes`, plata(a.salidasT / diasCorridos)),
+    fila("Te queda por día", `promedio sobre ${diasCorridos} días del mes`, plata(a.resultado / diasCorridos)),
+  ];
+  if (previos.length) {
+    const prom = (f) => previos.reduce((t, m) => t + f(calc(m)), 0) / previos.length;
+    filasProm.push(
+      fila("Promedio mensual de entradas", `últimos ${previos.length} ${previos.length === 1 ? "mes" : "meses"} anteriores`, plata(prom((c) => c.entradas))),
+      fila("Promedio mensual de salidas", `fijas ${plata(prom((c) => c.fijas))} · variables ${plata(prom((c) => c.variables))}`, plata(prom((c) => c.salidasT))),
+      fila("Promedio mensual que te queda", "", plata(prom((c) => c.resultado)), "destacado"),
+    );
+  } else filasProm.push('<p class="vacio">Cuando haya meses anteriores con movimientos, acá vas a ver el promedio mensual.</p>');
+  $("#rPromedios").innerHTML = filasProm.join("");
+
+  // Otras entradas del mes elegido
+  const delMes = e.data.filter((x) => String(x.fecha).slice(0, 7) === mes);
+  $("#eLista").innerHTML = delMes.length
+    ? delMes.map((x) => `<div class="item"><div>${esc(x.concepto)}<small>${fechaLinda(x.fecha)}</small></div><div class="num"><span>${plata2(x.monto)}</span><button class="link" data-edel="${x.id}">Borrar</button></div></div>`).join("")
+    : '<p class="vacio">No cargaste otras entradas en este mes.</p>';
+}
+
+async function guardarEntrada() {
+  const fila_ = { fecha: $("#eFecha").value, concepto: $("#eConcepto").value.trim(), monto: monto($("#eMonto").value) };
+  if (!fila_.fecha || !fila_.concepto || !(fila_.monto > 0)) return aviso("Completá la fecha, de qué es y el monto.");
+  const { error } = await db.from("entradas_extra").insert(fila_);
+  if (error) return aviso(faltaTabla(error) ? "Falta ejecutar el script sql/15 en Supabase." : "No se pudo anotar: " + error.message, 5000);
+  $("#eConcepto").value = ""; $("#eMonto").value = "";
+  aviso("Entrada anotada");
+  await dibujarResumen();
+}
+
+async function borrarEntrada(id) {
+  if (!(await confirmar("¿Borrar esta entrada?", { aceptar: "Borrar", peligro: true }))) return;
+  const { error } = await db.from("entradas_extra").delete().eq("id", id);
+  if (error) return aviso("No se pudo borrar: " + error.message);
+  aviso("Entrada borrada");
+  await dibujarResumen();
+}
+
 // ====== NAVEGACIÓN Y ARRANQUE ======
 function irA(sec) {
   document.querySelectorAll("[data-gs]").forEach((s) => (s.hidden = s.dataset.gs !== sec));
   document.querySelectorAll("[data-gs-btn]").forEach((b) => b.classList.toggle("activa", b.dataset.gsBtn === sec));
+  if (sec === "resumen") dibujarResumen();
   if (sec === "equilibrio") dibujarEquilibrio();
   if (sec === "fijos") dibujarFijos();
   if (sec === "salidas") dibujarSalidas();
 }
-const seccionActual = () => ((document.querySelector("[data-gs-btn].activa") || {}).dataset || {}).gsBtn || "equilibrio";
+const seccionActual = () => ((document.querySelector("[data-gs-btn].activa") || {}).dataset || {}).gsBtn || "resumen";
 
 async function recargar(sec) {
   if (await cargarBase()) { ponerInsignia(); irA(sec || seccionActual()); }
@@ -304,6 +394,7 @@ export async function initGastos() {
   if (!iniciado) {
     iniciado = true;
     $("#sMes").value = mesActual(); $("#sFecha").value = hoyStr();
+    $("#rMes").value = mesActual(); $("#eFecha").value = hoyStr();
     engancharEventos();
   }
   if (await cargarBase()) { ponerInsignia(); irA(seccionActual()); }
@@ -322,9 +413,12 @@ function engancharEventos() {
     if (t.closest("#fCancelar")) return limpiarFijo();
     if ((el = d("sf"))) { filtroSal = el.dataset.sf; return dibujarSalidas(); }
     if ((el = d("sdel"))) return borrarSalida(el.dataset.sdel);
+    if ((el = d("edel"))) return borrarEntrada(el.dataset.edel);
   });
   $("#fForm").addEventListener("submit", (e) => { e.preventDefault(); guardarFijo(); });
   $("#sForm").addEventListener("submit", (e) => { e.preventDefault(); guardarSalida(); });
   $("#aForm").addEventListener("submit", (e) => { e.preventDefault(); guardarAjustes(); });
   $("#sMes").addEventListener("change", dibujarSalidas);
+  $("#rMes").addEventListener("change", dibujarResumen);
+  $("#eForm").addEventListener("submit", (e) => { e.preventDefault(); guardarEntrada(); });
 }

@@ -22,6 +22,7 @@ const TABLAS = [
   { n: "presupuestos", t: "Presupuestos para clientes", id: true },
   { n: "cierres_caja", t: "Cierres de caja por turno", id: true },
   { n: "retiros_caja", t: "Salidas de plata de la caja", id: true },
+  { n: "entradas_extra", t: "Otras entradas de plata", id: true },
   { n: "gastos_fijos", t: "Gastos fijos", id: true },
   { n: "salidas", t: "Salidas y pagos", id: true },
   { n: "ajustes_gastos", t: "Supuestos de gastos", id: false },
