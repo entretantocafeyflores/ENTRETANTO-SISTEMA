@@ -330,6 +330,7 @@
     <main class="contenido una">
       <section class="panel">
         <div id="gNav" class="chips">
+          <button class="chip" data-gs-btn="resumen">Resumen del mes</button>
           <button class="chip" data-gs-btn="equilibrio">Equilibrio</button>
           <button class="chip" data-gs-btn="fijos">Gastos fijos</button>
           <button class="chip" data-gs-btn="salidas">Salidas</button>
@@ -337,7 +338,29 @@
         <p id="gError" class="error" role="alert"></p>
       </section>
 
-      <section class="panel" data-gs="equilibrio">
+      <section class="panel" data-gs="resumen">
+        <h2>Resumen del mes</h2>
+        <label>Mes <input id="rMes" type="month"></label>
+        <h3 class="sub">Entradas</h3>
+        <div id="rEntradas" class="lista-est co-lista"></div>
+        <h3 class="sub">Salidas</h3>
+        <div id="rSalidas" class="lista-est co-lista"></div>
+        <h3 class="sub">Resultado</h3>
+        <div id="rResultado" class="lista-est co-lista"></div>
+        <h3 class="sub">Promedios</h3>
+        <div id="rPromedios" class="lista-est co-lista"></div>
+        <p class="nota">Las entradas son lo cobrado en las mesas (ya con los descuentos) más las otras entradas que cargues abajo. El día del café va de 8:30 a 8:30. Las salidas de la caja que anotan en cada turno como gasto ya están incluidas.</p>
+        <h2>Otras entradas</h2>
+        <form id="eForm" class="grilla2">
+          <label>Fecha <input id="eFecha" type="date" required></label>
+          <label>De qué es <input id="eConcepto" placeholder="Ej: Seña de un evento" required></label>
+          <label>Monto <input id="eMonto" inputmode="decimal" required></label>
+          <div class="fila ancho"><button class="principal">Anotar entrada</button></div>
+        </form>
+        <div id="eLista" class="lista-est co-lista"></div>
+      </section>
+
+      <section class="panel" data-gs="equilibrio" hidden>
         <h2>Punto de equilibrio</h2>
         <p class="nota" style="margin-top:0">Cuánto tenés que vender, y cuánta gente tiene que entrar, para cubrir todos los gastos del mes.</p>
         <div id="gEq" class="lista-est co-lista"></div>
